@@ -1,0 +1,912 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="referrer" content="origin" />
+    <title>CollabEXTRA Stream Bridge</title>
+  </head>
+  <body>
+    <script>
+      (function () {
+        'use strict';
+
+        var ALLOWED_FILE_RE =
+          /^(manifest\.mpd|manifest_?(?:1080p|720p|480p|360p|180p|audio)_(?:init|\d+)\.mp4)$/;
+        var ALLOWED_BASE_DIR_RE =
+          /^https:\/\/(?:absp-live|abslive)\.akamaized\.net\/dash\/live\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\/$/;
+        var ALLOWED_AUTH_QUERY_RE = /^(?:|\?(?:hdntl|hdnts)=[A-Za-z0-9_.~%*=+-]+)$/;
+        var HEX32_RE = /^[0-9a-fA-F]{32}$/;
+
+        var DEFAULT_SPECS = {
+          '1': {
+            camId: '1',
+            baseDir:
+              'https://absp-live.akamaized.net/dash/live/2099522/pbbcollaballaccesslivestream/',
+            authQuery:
+              '?hdntl=exp=1796828814~acl=%2f*~id=7eb558eb-431c-4f7d-80dc-6ab7275f4d37~data=hdntl~hmac=9a9dc7fbd89b0d4b8cf2724be2caf7662df5deb141691b5654b48338925530ae',
+            keyHex: '39876c3c4f32a11dee56078febbb67dd',
+            videoPrefix: 'manifest_',
+            availStart: '2026-12-07T01:24:46.000Z',
+            p2StartNum: 1796606680,
+            periodStartSec: 1796606686,
+            clockOffsetMs: 0,
+            verifiedAtMs: 0,
+            cryptoKeyPromise: null,
+          },
+          '2': {
+            camId: '2',
+            baseDir:
+              'https://absp-live.akamaized.net/dash/live/2099522/pinoybigbrothercollabedition30live/',
+            authQuery:
+              '?hdntl=exp=1796219123~acl=%2f*~id=33b3e72b-1d93-4a3d-a781-f0524796fcbf~data=hdntl~hmac=6ef999e3bb6d3369045dae8f218d737baf9906bfd7a94825ec423797919e0704',
+            keyHex: 'f5e17f169ff05ea40c5d3f065f523942',
+            videoPrefix: 'manifest',
+            availStart: '2026-12-02T10:16:24.000Z',
+            p2StartNum: 1796206579,
+            periodStartSec: 1796206584,
+            clockOffsetMs: 0,
+            verifiedAtMs: 0,
+            cryptoKeyPromise: null,
+          },
+          '3': {
+            camId: '3',
+            baseDir: 'https://abslive.akamaized.net/dash/live/2027618/pbbhousetalk/',
+            authQuery: '',
+            keyHex: '39876c3c4f32a11dee56078febbb67dd',
+            videoPrefix: 'manifest_',
+            availStart: '2026-12-07T01:36:28.000Z',
+            p2StartNum: 1796607382,
+            periodStartSec: 1796607388,
+            clockOffsetMs: 0,
+            verifiedAtMs: 0,
+            cryptoKeyPromise: null,
+          },
+        };
+
+        var activeSpecs = Object.create(null);
+
+        function isAllowedOrigin(origin) {
+          if (!origin || typeof origin !== 'string') return false;
+          if (origin === window.location.origin) return true;
+          try {
+            var u = new URL(origin);
+            var h = u.hostname.toLowerCase();
+            if (u.protocol === 'http:') {
+              return h === 'localhost' || h === '127.0.0.1';
+            }
+            if (u.protocol !== 'https:') return false;
+            return (
+              h === 'collabextra.dpdns.org' ||
+              h.endsWith('.collabextra.dpdns.org') ||
+              h === 'aistudio.google.com' ||
+              h.endsWith('.scf.usercontent.goog') ||
+              h.endsWith('.usercontent.goog') ||
+              h.endsWith('.googleusercontent.com') ||
+              h.endsWith('.pages.dev') ||
+              h.endsWith('.workers.dev') ||
+              h.endsWith('.vercel.app') ||
+              h.endsWith('.netlify.app') ||
+              h.endsWith('.github.io') ||
+              h.endsWith('.ai.studio') ||
+              h.endsWith('.run.app') ||
+              h.endsWith('.hf.space') ||
+              h.endsWith('.onrender.com')
+            );
+          } catch (_) {
+            return false;
+          }
+        }
+
+        function resolveRuntimeSpec(camId, incoming) {
+          var base = DEFAULT_SPECS[camId];
+          if (!base) return null;
+
+          var baseDir =
+            incoming && typeof incoming.baseDir === 'string' && ALLOWED_BASE_DIR_RE.test(incoming.baseDir)
+              ? incoming.baseDir
+              : base.baseDir;
+          var authQuery =
+            incoming &&
+            typeof incoming.authQuery === 'string' &&
+            ALLOWED_AUTH_QUERY_RE.test(incoming.authQuery)
+              ? incoming.authQuery
+              : base.authQuery;
+          var keyHex =
+            incoming && typeof incoming.keyHex === 'string' && HEX32_RE.test(incoming.keyHex)
+              ? incoming.keyHex.toLowerCase()
+              : base.keyHex;
+          var videoPrefix =
+            incoming && (incoming.videoPrefix === 'manifest' || incoming.videoPrefix === 'manifest_')
+              ? incoming.videoPrefix
+              : base.videoPrefix;
+          var availStart =
+            incoming && typeof incoming.availStart === 'string' && Number.isFinite(Date.parse(incoming.availStart))
+              ? incoming.availStart
+              : base.availStart;
+
+          var cacheKey = camId + '|' + baseDir + '|' + authQuery + '|' + keyHex;
+          if (!activeSpecs[cacheKey]) {
+            activeSpecs[cacheKey] = {
+              camId: camId,
+              baseDir: baseDir,
+              authQuery: authQuery,
+              keyHex: keyHex,
+              videoPrefix: videoPrefix,
+              availStart: availStart,
+              p2StartNum:
+                incoming && Number.isFinite(incoming.p2StartNum) && incoming.p2StartNum > 0
+                  ? Math.floor(incoming.p2StartNum)
+                  : base.p2StartNum,
+              periodStartSec:
+                incoming && Number.isFinite(incoming.periodStartSec) && incoming.periodStartSec > 0
+                  ? Math.floor(incoming.periodStartSec)
+                  : base.periodStartSec,
+              clockOffsetMs:
+                incoming && Number.isFinite(incoming.clockOffsetMs)
+                  ? incoming.clockOffsetMs
+                  : base.clockOffsetMs,
+              verifiedAtMs: 0,
+              cryptoKeyPromise: null,
+            };
+          }
+          return activeSpecs[cacheKey];
+        }
+
+        function readAscii4(u8, off) {
+          return String.fromCharCode(u8[off], u8[off + 1], u8[off + 2], u8[off + 3]);
+        }
+
+        function writeAscii4(u8, off, text) {
+          for (var i = 0; i < 4; i += 1) {
+            u8[off + i] = text.charCodeAt(i);
+          }
+        }
+
+        function getTrakHandlerType(u8, start, end) {
+          var view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+          var off = start;
+          while (off + 8 <= end) {
+            var sz = view.getUint32(off, false);
+            var tp = readAscii4(u8, off + 4);
+            if (sz === 0) sz = end - off;
+            if (sz < 8 || off + sz > end) break;
+            if (tp === 'mdia') {
+              var mOff = off + 8;
+              while (mOff + 8 <= off + sz) {
+                var mSz = view.getUint32(mOff, false);
+                var mTp = readAscii4(u8, mOff + 4);
+                if (mSz === 0) mSz = off + sz - mOff;
+                if (mSz < 8 || mOff + mSz > off + sz) break;
+                if (mTp === 'hdlr' && mOff + 20 <= off + sz) {
+                  return readAscii4(u8, mOff + 16);
+                }
+                mOff += mSz;
+              }
+            }
+            off += sz;
+          }
+          return null;
+        }
+
+        function getTrakId(u8, start, end) {
+          var view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+          var off = start;
+          while (off + 8 <= end) {
+            var sz = view.getUint32(off, false);
+            var tp = readAscii4(u8, off + 4);
+            if (sz === 0) sz = end - off;
+            if (sz < 8 || off + sz > end) break;
+            if (tp === 'tkhd' && off + 32 <= end) {
+              var ver = u8[off + 8];
+              return view.getUint32(off + (ver === 0 ? 20 : 28), false);
+            }
+            off += sz;
+          }
+          return null;
+        }
+
+        function cleanMp4InitInPlace(u8) {
+          var view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+          var removedTrackIds = new Set();
+
+          function walk(start, end) {
+            var off = start;
+            while (off + 8 <= end) {
+              var sz = view.getUint32(off, false);
+              var tp = readAscii4(u8, off + 4);
+              if (sz === 0) sz = end - off;
+              if (sz < 8 || off + sz > end) break;
+              if (tp === 'pssh' || tp === 'sinf') {
+                writeAscii4(u8, off + 4, 'free');
+                u8.fill(0, off + 8, off + sz);
+              } else if (tp === 'trak') {
+                var handler = getTrakHandlerType(u8, off + 8, off + sz);
+                if (handler && handler !== 'vide' && handler !== 'soun') {
+                  var trackId = getTrakId(u8, off + 8, off + sz);
+                  if (trackId !== null) removedTrackIds.add(trackId);
+                  writeAscii4(u8, off + 4, 'free');
+                  u8.fill(0, off + 8, off + sz);
+                } else {
+                  walk(off + 8, off + sz);
+                }
+              } else if (tp === 'trex' && off + 16 <= end) {
+                var tid = view.getUint32(off + 12, false);
+                if (removedTrackIds.has(tid)) {
+                  writeAscii4(u8, off + 4, 'free');
+                  u8.fill(0, off + 8, off + sz);
+                }
+              } else if (tp === 'encv') {
+                writeAscii4(u8, off + 4, 'avc1');
+                walk(off + 86, off + sz);
+              } else if (tp === 'enca') {
+                writeAscii4(u8, off + 4, 'mp4a');
+                walk(off + 36, off + sz);
+              } else if (tp === 'stsd') {
+                walk(off + 16, off + sz);
+              } else if (
+                tp === 'moov' ||
+                tp === 'mvex' ||
+                tp === 'mdia' ||
+                tp === 'minf' ||
+                tp === 'stbl'
+              ) {
+                walk(off + 8, off + sz);
+              }
+              off += sz;
+            }
+          }
+          walk(0, u8.byteLength);
+          return u8;
+        }
+
+        function getCryptoKey(spec) {
+          if (!spec.cryptoKeyPromise) {
+            var clean = spec.keyHex.replace(/[^0-9a-fA-F]/g, '');
+            var bytes = new Uint8Array(clean.length / 2);
+            for (var i = 0; i < bytes.length; i += 1) {
+              bytes[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+            }
+            spec.cryptoKeyPromise = window.crypto.subtle.importKey(
+              'raw',
+              bytes.buffer,
+              { name: 'AES-CTR' },
+              false,
+              ['decrypt']
+            );
+          }
+          return spec.cryptoKeyPromise;
+        }
+
+        async function decryptMp4SegmentInPlace(u8, cryptoKey) {
+          var view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+          var off = 0;
+
+          while (off + 8 <= u8.byteLength) {
+            var sz = view.getUint32(off, false);
+            var tp = readAscii4(u8, off + 4);
+            if (sz === 0) sz = u8.byteLength - off;
+            if (sz < 8 || off + sz > u8.byteLength) break;
+
+            if (tp === 'moov') {
+              cleanMp4InitInPlace(u8.subarray(off, off + sz));
+            } else if (tp === 'moof') {
+              var moofOff = off;
+              var moofEnd = off + sz;
+              var trafs = [];
+              var p = moofOff + 8;
+
+              while (p + 8 <= moofEnd) {
+                var bsz = view.getUint32(p, false);
+                var btp = readAscii4(u8, p + 4);
+                if (bsz === 0) bsz = moofEnd - p;
+                if (bsz < 8 || p + bsz > moofEnd) break;
+
+                if (btp === 'pssh') {
+                  writeAscii4(u8, p + 4, 'free');
+                  u8.fill(0, p + 8, p + bsz);
+                } else if (btp === 'traf') {
+                  var defSize = 0;
+                  var trunBox = null;
+                  var sencBox = null;
+                  var q = p + 8;
+                  var trafEnd = p + bsz;
+
+                  while (q + 8 <= trafEnd) {
+                    var csz = view.getUint32(q, false);
+                    var ctp = readAscii4(u8, q + 4);
+                    if (csz === 0) csz = trafEnd - q;
+                    if (csz < 8 || q + csz > trafEnd) break;
+
+                    if (ctp === 'tfhd') {
+                      var fl = view.getUint32(q + 8, false) & 0xffffff;
+                      var r = q + 16;
+                      if (fl & 1) r += 8;
+                      if (fl & 2) r += 4;
+                      if (fl & 8) r += 4;
+                      if ((fl & 0x10) !== 0 && r + 4 <= q + csz) {
+                        defSize = view.getUint32(r, false);
+                      }
+                    } else if (ctp === 'trun') {
+                      trunBox = { offset: q, size: csz };
+                    } else if (ctp === 'senc') {
+                      sencBox = { offset: q, size: csz };
+                    } else if (
+                      ctp === 'pssh' ||
+                      ctp === 'saio' ||
+                      ctp === 'saiz' ||
+                      ctp === 'sbgp' ||
+                      ctp === 'sgpd'
+                    ) {
+                      writeAscii4(u8, q + 4, 'free');
+                      u8.fill(0, q + 8, q + csz);
+                    }
+                    q += csz;
+                  }
+
+                  if (trunBox && sencBox) {
+                    trafs.push({ defSize: defSize, trunBox: trunBox, sencBox: sencBox });
+                  }
+                }
+                p += bsz;
+              }
+
+              for (var t = 0; t < trafs.length; t += 1) {
+                var traf = trafs[t];
+                var trunFlags = view.getUint32(traf.trunBox.offset + 8, false) & 0xffffff;
+                var sampleCount = view.getUint32(traf.trunBox.offset + 12, false);
+                var tPos = traf.trunBox.offset + 16;
+                var dataOffset = 0;
+
+                if (trunFlags & 0x01) {
+                  dataOffset = view.getInt32(tPos, false);
+                  tPos += 4;
+                }
+                if (trunFlags & 0x04) {
+                  tPos += 4;
+                }
+
+                var sampleSizes = new Uint32Array(sampleCount);
+                for (var i = 0; i < sampleCount; i += 1) {
+                  if (trunFlags & 0x100) tPos += 4;
+                  if (trunFlags & 0x200) {
+                    sampleSizes[i] = view.getUint32(tPos, false);
+                    tPos += 4;
+                  } else {
+                    sampleSizes[i] = traf.defSize;
+                  }
+                  if (trunFlags & 0x400) tPos += 4;
+                  if (trunFlags & 0x800) tPos += 4;
+                }
+
+                var sencFlags = view.getUint32(traf.sencBox.offset + 8, false) & 0xffffff;
+                var sencSampleCount = view.getUint32(traf.sencBox.offset + 12, false);
+                var sPos = traf.sencBox.offset + 16;
+                var mediaCursor = moofOff + dataOffset;
+                var count = Math.min(sampleCount, sencSampleCount);
+
+                for (var si = 0; si < count; si += 1) {
+                  var iv = new Uint8Array(16);
+                  for (var b = 0; b < 8; b += 1) {
+                    iv[b] = u8[sPos + b];
+                  }
+                  sPos += 8;
+
+                  var sampleSize = sampleSizes[si];
+                  if (sencFlags & 0x02) {
+                    var subCount = view.getUint16(sPos, false);
+                    sPos += 2;
+                    var subCursor = mediaCursor;
+                    var totalEncBytes = 0;
+                    var ranges = [];
+
+                    for (var j = 0; j < subCount; j += 1) {
+                      var clearBytes = view.getUint16(sPos, false);
+                      var encBytes = view.getUint32(sPos + 2, false);
+                      sPos += 6;
+                      subCursor += clearBytes;
+                      if (encBytes > 0 && subCursor + encBytes <= u8.byteLength) {
+                        ranges.push({ start: subCursor, len: encBytes });
+                        totalEncBytes += encBytes;
+                      }
+                      subCursor += encBytes;
+                    }
+
+                    if (totalEncBytes > 0) {
+                      var combined = new Uint8Array(totalEncBytes);
+                      var writeOff = 0;
+                      for (var rIdx = 0; rIdx < ranges.length; rIdx += 1) {
+                        var rng = ranges[rIdx];
+                        combined.set(u8.subarray(rng.start, rng.start + rng.len), writeOff);
+                        writeOff += rng.len;
+                      }
+                      var decryptedBuf = await window.crypto.subtle.decrypt(
+                        { name: 'AES-CTR', counter: iv, length: 64 },
+                        cryptoKey,
+                        combined
+                      );
+                      var decrypted = new Uint8Array(decryptedBuf);
+                      var readOff = 0;
+                      for (var rIdx2 = 0; rIdx2 < ranges.length; rIdx2 += 1) {
+                        var rng2 = ranges[rIdx2];
+                        u8.set(decrypted.subarray(readOff, readOff + rng2.len), rng2.start);
+                        readOff += rng2.len;
+                      }
+                    }
+                  } else if (sampleSize > 0 && mediaCursor + sampleSize <= u8.byteLength) {
+                    var cipherSlice = u8.slice(mediaCursor, mediaCursor + sampleSize);
+                    var decryptedFull = await window.crypto.subtle.decrypt(
+                      { name: 'AES-CTR', counter: iv, length: 64 },
+                      cryptoKey,
+                      cipherSlice
+                    );
+                    u8.set(new Uint8Array(decryptedFull), mediaCursor);
+                  }
+
+                  mediaCursor += sampleSize;
+                }
+
+                writeAscii4(u8, traf.sencBox.offset + 4, 'free');
+                u8.fill(0, traf.sencBox.offset + 8, traf.sencBox.offset + traf.sencBox.size);
+              }
+            }
+            off += sz;
+          }
+          return u8;
+        }
+
+        function appendStreamQuery(baseUrl, authQuery, extraParams) {
+          var base = baseUrl.split('?')[0];
+          var q = (authQuery || '').replace(/^\?/, '');
+          var extra = (extraParams || '').replace(/^[?&]/, '');
+          var parts = [];
+          if (q) parts.push(q);
+          if (extra) parts.push(extra);
+          return parts.length > 0 ? base + '?' + parts.join('&') : base;
+        }
+
+        function buildMpdXml(spec) {
+          var pubIso = new Date(Date.now() + spec.clockOffsetMs).toISOString();
+          var periodStartSec = spec.periodStartSec || Math.floor(Date.parse(spec.availStart) / 1000);
+          var periodStartIso = new Date(periodStartSec * 1000).toISOString();
+
+          var videoReps =
+            spec.videoPrefix === 'manifest'
+              ? '      <Representation id="1" width="1920" height="1080" bandwidth="4000000" codecs="avc1.4d4029">\n' +
+                '        <SegmentTemplate media="manifest1080p_$Number$.mp4" initialization="manifest1080p_init.mp4"/>\n' +
+                '      </Representation>\n' +
+                '      <Representation id="2" width="1280" height="720" bandwidth="2500000" codecs="avc1.4d4029">\n' +
+                '        <SegmentTemplate media="manifest720p_$Number$.mp4" initialization="manifest720p_init.mp4"/>\n' +
+                '      </Representation>\n' +
+                '      <Representation id="3" width="854" height="480" bandwidth="1000000" codecs="avc1.4d4029">\n' +
+                '        <SegmentTemplate media="manifest480p_$Number$.mp4" initialization="manifest480p_init.mp4"/>\n' +
+                '      </Representation>\n' +
+                '      <Representation id="4" width="640" height="360" bandwidth="500000" codecs="avc1.4d4029">\n' +
+                '        <SegmentTemplate media="manifest360p_$Number$.mp4" initialization="manifest360p_init.mp4"/>\n' +
+                '      </Representation>'
+              : '      <Representation id="1" width="1920" height="1080" bandwidth="4000000" codecs="avc1.4d4028">\n' +
+                '        <SegmentTemplate media="manifest_1080p_$Number$.mp4" initialization="manifest_1080p_init.mp4"/>\n' +
+                '      </Representation>\n' +
+                '      <Representation id="2" width="1280" height="720" bandwidth="2000000" codecs="avc1.4d401f">\n' +
+                '        <SegmentTemplate media="manifest_720p_$Number$.mp4" initialization="manifest_720p_init.mp4"/>\n' +
+                '      </Representation>\n' +
+                '      <Representation id="3" width="640" height="360" bandwidth="1000000" codecs="avc1.4d401e">\n' +
+                '        <SegmentTemplate media="manifest_360p_$Number$.mp4" initialization="manifest_360p_init.mp4"/>\n' +
+                '      </Representation>\n' +
+                '      <Representation id="4" width="320" height="180" bandwidth="500000" codecs="avc1.4d400d">\n' +
+                '        <SegmentTemplate media="manifest_180p_$Number$.mp4" initialization="manifest_180p_init.mp4"/>\n' +
+                '      </Representation>';
+
+          return (
+            '<?xml version="1.0" encoding="utf-8"?>\n' +
+            '<MPD xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" minimumUpdatePeriod="PT60S" availabilityStartTime="' +
+            periodStartIso +
+            '" timeShiftBufferDepth="PT120S" minBufferTime="PT4.000S" suggestedPresentationDelay="PT18S" profiles="urn:mpeg:dash:profile:isoff-live:2011" publishTime="' +
+            pubIso +
+            '">\n' +
+            '  <Period start="PT0S" id="p_' +
+            spec.p2StartNum +
+            '">\n' +
+            '    <AdaptationSet mimeType="video/mp4" frameRate="30000/1001" segmentAlignment="true" subsegmentAlignment="true" startWithSAP="1" subsegmentStartsWithSAP="1" bitstreamSwitching="false">\n' +
+            '      <SegmentTemplate timescale="90000" duration="360360" startNumber="' +
+            spec.p2StartNum +
+            '"/>\n' +
+            videoReps +
+            '\n' +
+            '    </AdaptationSet>\n' +
+            '    <AdaptationSet mimeType="audio/mp4" segmentAlignment="true" startWithSAP="1">\n' +
+            '      <SegmentTemplate timescale="48000" media="manifest_audio_$Number$.mp4" initialization="manifest_audio_init.mp4" duration="192192" startNumber="' +
+            spec.p2StartNum +
+            '"/>\n' +
+            '      <Representation id="5" bandwidth="96000" audioSamplingRate="48000" codecs="mp4a.40.2"/>\n' +
+            '    </AdaptationSet>\n' +
+            '  </Period>\n' +
+            '  <UTCTiming schemeIdUri="urn:mpeg:dash:utc:direct:2014" value="' +
+            pubIso +
+            '"/>\n' +
+            '</MPD>'
+          );
+        }
+
+        async function probeInitTiming(spec) {
+          try {
+            var url = appendStreamQuery(
+              spec.baseDir + spec.videoPrefix + '360p_init.mp4',
+              spec.authQuery,
+              '_cb=' + Date.now()
+            );
+            var res = await fetch(url, { method: 'GET', referrerPolicy: 'no-referrer' });
+            if (!res.ok) return { status: res.status || 502 };
+            await res.arrayBuffer();
+            var lmStr = res.headers.get('last-modified') || '';
+            var dtStr = res.headers.get('date') || '';
+            var lmMs = lmStr ? Date.parse(lmStr) : 0;
+            var dtMs = dtStr ? Date.parse(dtStr) : Date.now();
+            var validSrvMs = dtMs > 0 ? dtMs : Date.now();
+            var initSec =
+              lmMs > 0 ? Math.floor(lmMs / 1000) : Math.floor(Date.parse(spec.availStart) / 1000);
+            return {
+              status: 200,
+              initSec: initSec,
+              srvNowSec: Math.floor(validSrvMs / 1000),
+              clockOffsetMs: validSrvMs - Date.now(),
+            };
+          } catch (_) {
+            return null;
+          }
+        }
+
+        async function probeSegmentSidx(spec, segNum) {
+          if (!Number.isFinite(segNum) || segNum <= 0) return null;
+          try {
+            var url = appendStreamQuery(
+              spec.baseDir + spec.videoPrefix + '360p_' + segNum + '.mp4',
+              spec.authQuery
+            );
+            var res = await fetch(url, {
+              method: 'GET',
+              referrerPolicy: 'no-referrer',
+              headers: { Range: 'bytes=0-255' },
+            });
+            if (!res.ok) return null;
+
+            var u8 = new Uint8Array(await res.arrayBuffer());
+            var dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+            var off = 0;
+
+            while (off + 8 <= u8.byteLength) {
+              var sz = dv.getUint32(off, false);
+              var tp = readAscii4(u8, off + 4);
+              if (tp === 'sidx' && off + 24 <= u8.byteLength) {
+                var ver = u8[off + 8];
+                var ept =
+                  ver === 0
+                    ? dv.getUint32(off + 20, false)
+                    : off + 28 <= u8.byteLength
+                      ? dv.getUint32(off + 20, false) * 4294967296 + dv.getUint32(off + 24, false)
+                      : 3003;
+                var segIdx = Math.max(0, Math.round((ept - 3003) / 360360));
+                var startNum = segNum - segIdx;
+                var lmStr = res.headers.get('last-modified') || '';
+                var dtStr = res.headers.get('date') || '';
+                var lmMs = lmStr ? Date.parse(lmStr) : 0;
+                var dtMs = dtStr ? Date.parse(dtStr) : 0;
+                var periodStartSec =
+                  lmMs > 0
+                    ? Math.round(lmMs / 1000 - segIdx * 4.004)
+                    : startNum === spec.p2StartNum && spec.periodStartSec > 0
+                      ? spec.periodStartSec
+                      : startNum + (spec.camId === '1' ? 6 : 5);
+                var clockOffsetMs = dtMs > 0 ? dtMs - Date.now() : 0;
+                return {
+                  startNum: startNum,
+                  periodStartSec: periodStartSec,
+                  clockOffsetMs: clockOffsetMs,
+                };
+              }
+              if (sz < 8) break;
+              off += sz;
+            }
+          } catch (_) {
+            // Ignore probe errors
+          }
+          return null;
+        }
+
+        async function ensurePeriodSynced(spec, forceRescan) {
+          if (!forceRescan && spec.p2StartNum > 0 && spec.periodStartSec > 0) {
+            return spec;
+          }
+          if (!forceRescan && spec.verifiedAtMs > 0 && Date.now() - spec.verifiedAtMs < 20000) {
+            return spec;
+          }
+
+          var init = await probeInitTiming(spec);
+          var srvNowSec =
+            init && init.status === 200 && init.srvNowSec
+              ? init.srvNowSec
+              : Math.floor((Date.now() + spec.clockOffsetMs) / 1000);
+          if (init && init.status === 200 && Number.isFinite(init.clockOffsetMs)) {
+            spec.clockOffsetMs = init.clockOffsetMs;
+          }
+
+          if (spec.p2StartNum && spec.periodStartSec) {
+            var curEst =
+              spec.p2StartNum +
+              Math.max(0, Math.floor((srvNowSec - spec.periodStartSec) / 4.004) - 3);
+            var curHit = await probeSegmentSidx(spec, curEst);
+            if (!curHit) {
+              var probes = await Promise.all([
+                probeSegmentSidx(spec, curEst - 3),
+                probeSegmentSidx(spec, curEst + 2),
+              ]);
+              curHit = probes[0] || probes[1] || null;
+            }
+            if (curHit) {
+              var keepStable =
+                spec.p2StartNum === curHit.startNum &&
+                spec.periodStartSec > 0 &&
+                curHit.periodStartSec > 0 &&
+                Math.abs(curHit.periodStartSec - spec.periodStartSec) <= 2;
+              spec.p2StartNum = curHit.startNum;
+              spec.periodStartSec = keepStable
+                ? spec.periodStartSec
+                : curHit.periodStartSec || spec.periodStartSec;
+              if (curHit.clockOffsetMs !== 0) {
+                spec.clockOffsetMs = curHit.clockOffsetMs;
+              }
+              spec.verifiedAtMs = Date.now();
+              return spec;
+            }
+          }
+
+          if (init && init.status === 200 && init.initSec > 0) {
+            var elapsed = Math.max(0, srvNowSec - init.initSec);
+            var estFromInit = init.initSec - 1 + Math.max(0, Math.floor(elapsed / 4.004) - 3);
+            var initHit = await probeSegmentSidx(spec, estFromInit);
+            if (!initHit) {
+              var initProbes = await Promise.all([
+                probeSegmentSidx(spec, estFromInit - 3),
+                probeSegmentSidx(spec, estFromInit - 8),
+                probeSegmentSidx(spec, estFromInit + 2),
+              ]);
+              initHit = initProbes[0] || initProbes[1] || initProbes[2] || null;
+            }
+            if (initHit) {
+              spec.p2StartNum = initHit.startNum;
+              spec.periodStartSec = initHit.periodStartSec || initHit.startNum + 6;
+              if (initHit.clockOffsetMs !== 0) {
+                spec.clockOffsetMs = initHit.clockOffsetMs;
+              }
+              spec.verifiedAtMs = Date.now();
+              return spec;
+            }
+          }
+
+          var anchorOffset = spec.camId === '1' ? 6 : 5;
+          var seen = Object.create(null);
+          var coarseSegs = [];
+          for (var T = srvNowSec - 12; T >= srvNowSec - 259200; T -= 480) {
+            var est = T - anchorOffset + Math.max(0, Math.floor((srvNowSec - T) / 4.004));
+            if (!seen[est]) {
+              seen[est] = true;
+              coarseSegs.push(est);
+            }
+          }
+          for (var i = 0; i < coarseSegs.length; i += 16) {
+            var batch = coarseSegs.slice(i, i + 16);
+            var hits = await Promise.all(
+              batch.map(function (seg) {
+                return probeSegmentSidx(spec, seg);
+              })
+            );
+            for (var h = 0; h < hits.length; h += 1) {
+              if (hits[h]) {
+                var found = hits[h];
+                spec.p2StartNum = found.startNum;
+                spec.periodStartSec = found.periodStartSec || found.startNum + anchorOffset;
+                if (found.clockOffsetMs !== 0) {
+                  spec.clockOffsetMs = found.clockOffsetMs;
+                }
+                spec.verifiedAtMs = Date.now();
+                return spec;
+              }
+            }
+          }
+
+          var fineSegs = [];
+          for (var Tf = srvNowSec - 24; Tf >= srvNowSec - 43200; Tf -= 36) {
+            var estF = Tf - anchorOffset + Math.max(0, Math.floor((srvNowSec - Tf) / 4.004));
+            if (!seen[estF]) {
+              seen[estF] = true;
+              fineSegs.push(estF);
+            }
+          }
+          for (var j = 0; j < fineSegs.length; j += 16) {
+            var fineBatch = fineSegs.slice(j, j + 16);
+            var fineHits = await Promise.all(
+              fineBatch.map(function (seg) {
+                return probeSegmentSidx(spec, seg);
+              })
+            );
+            for (var fh = 0; fh < fineHits.length; fh += 1) {
+              if (fineHits[fh]) {
+                var foundF = fineHits[fh];
+                spec.p2StartNum = foundF.startNum;
+                spec.periodStartSec = foundF.periodStartSec || foundF.startNum + anchorOffset;
+                if (foundF.clockOffsetMs !== 0) {
+                  spec.clockOffsetMs = foundF.clockOffsetMs;
+                }
+                spec.verifiedAtMs = Date.now();
+                return spec;
+              }
+            }
+          }
+          return spec;
+        }
+
+        async function handleFetchRequest(payload) {
+          var camId = payload.camId;
+          var fileName = payload.fileName;
+          if (!ALLOWED_FILE_RE.test(fileName)) {
+            return { status: 400, contentType: 'text/plain', data: new ArrayBuffer(0) };
+          }
+          var spec = resolveRuntimeSpec(camId, payload.spec);
+          if (!spec) {
+            return { status: 400, contentType: 'text/plain', data: new ArrayBuffer(0) };
+          }
+
+          if (fileName === 'manifest.mpd') {
+            var probeUrl = appendStreamQuery(
+              spec.baseDir + spec.videoPrefix + '360p_init.mp4',
+              spec.authQuery,
+              '_cb=' + Date.now()
+            );
+            var probeRes = await fetch(probeUrl, { method: 'GET', referrerPolicy: 'no-referrer' });
+            if (!probeRes.ok) {
+              return {
+                status: probeRes.status || 502,
+                contentType: 'text/plain',
+                data: new ArrayBuffer(0),
+              };
+            }
+            var dtProbe = probeRes.headers.get('date') || '';
+            if (dtProbe) {
+              var dtProbeMs = Date.parse(dtProbe);
+              if (dtProbeMs > 0) {
+                spec.clockOffsetMs = dtProbeMs - Date.now();
+              }
+            }
+            var synced = await ensurePeriodSynced(spec, Boolean(payload.resync));
+            var xml = buildMpdXml(synced);
+            var encoded = new TextEncoder().encode(xml);
+            return {
+              status: 200,
+              contentType: 'application/dash+xml; charset=utf-8',
+              data: encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength),
+              timing: {
+                p2StartNum: synced.p2StartNum,
+                periodStartSec: synced.periodStartSec,
+                clockOffsetMs: synced.clockOffsetMs,
+              },
+            };
+          }
+
+          var isInit = fileName.slice(-9) === '_init.mp4';
+          var upstreamUrl = appendStreamQuery(
+            spec.baseDir + fileName,
+            spec.authQuery,
+            isInit ? '_cb=' + Date.now() : ''
+          );
+          var res = await fetch(upstreamUrl, { method: 'GET', referrerPolicy: 'no-referrer' });
+          if (!res.ok) {
+            if (res.status === 404 && !isInit) {
+              spec.verifiedAtMs = 0;
+            }
+            return {
+              status: res.status || 502,
+              contentType: 'text/plain',
+              data: new ArrayBuffer(0),
+            };
+          }
+
+          var dtStr = res.headers.get('date') || '';
+          if (dtStr) {
+            var dtMs = Date.parse(dtStr);
+            if (dtMs > 0) {
+              spec.clockOffsetMs = dtMs - Date.now();
+            }
+          }
+
+          var u8 = new Uint8Array(await res.arrayBuffer());
+          if (isInit) {
+            cleanMp4InitInPlace(u8);
+          } else {
+            var cryptoKey = await getCryptoKey(spec);
+            await decryptMp4SegmentInPlace(u8, cryptoKey);
+          }
+          var outBuf = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+          return {
+            status: 200,
+            contentType: fileName.indexOf('audio') !== -1 ? 'audio/mp4' : 'video/mp4',
+            data: outBuf,
+            timing: {
+              p2StartNum: spec.p2StartNum,
+              periodStartSec: spec.periodStartSec,
+              clockOffsetMs: spec.clockOffsetMs,
+            },
+          };
+        }
+
+        function sendReply(targetWindow, origin, msg) {
+          if (!targetWindow || typeof targetWindow.postMessage !== 'function') return;
+          if (msg.data && msg.data instanceof ArrayBuffer && msg.data.byteLength > 0) {
+            targetWindow.postMessage(msg, origin, [msg.data]);
+          } else {
+            targetWindow.postMessage(msg, origin);
+          }
+        }
+
+        window.addEventListener('message', function (event) {
+          if (!isAllowedOrigin(event.origin)) return;
+          var payload = event.data;
+          if (!payload || typeof payload !== 'object') return;
+
+          if (payload.type === 'cx-bridge-ping') {
+            if (event.source) {
+              event.source.postMessage(
+                { type: 'cx-bridge-pong', id: payload.id || '' },
+                event.origin
+              );
+            }
+            return;
+          }
+
+          if (payload.type !== 'cx-bridge-fetch' || typeof payload.id !== 'string') return;
+          var replySource = event.source;
+          var replyOrigin = event.origin;
+          var reqId = payload.id;
+
+          handleFetchRequest(payload)
+            .then(function (result) {
+              sendReply(replySource, replyOrigin, {
+                type: 'cx-bridge-response',
+                id: reqId,
+                status: result.status,
+                contentType: result.contentType,
+                data: result.data,
+                timing: result.timing || null,
+              });
+            })
+            .catch(function () {
+              sendReply(replySource, replyOrigin, {
+                type: 'cx-bridge-response',
+                id: reqId,
+                status: 502,
+                contentType: 'text/plain',
+                data: new ArrayBuffer(0),
+              });
+            });
+        });
+
+        try {
+          if (window.parent && window.parent !== window) {
+            var targetOrigin = '*';
+            if (document.referrer) {
+              try {
+                var refOrigin = new URL(document.referrer).origin;
+                if (isAllowedOrigin(refOrigin)) {
+                  targetOrigin = refOrigin;
+                }
+              } catch (_) {
+                // Keep '*' for ready signal only
+              }
+            }
+            window.parent.postMessage({ type: 'cx-bridge-ready' }, targetOrigin);
+          }
+        } catch (_) {
+          // Ignore parent notify error
+        }
+      })();
+    </script>
+  </body>
+</html>

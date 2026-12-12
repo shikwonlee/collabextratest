@@ -1,0 +1,8 @@
+{
+  "name": "Kinoframe",
+  "description": "A modern, lag-free visual media showcase featuring a welcome page, desktop sidebar, and mobile bottom navigation for Home, Video, and Image collections.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

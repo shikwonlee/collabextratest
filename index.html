@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <script>
+      (function () {
+        try {
+          var own = Object.getOwnPropertyDescriptor(window, 'fetch');
+          var proto =
+            window.Window && window.Window.prototype
+              ? Object.getOwnPropertyDescriptor(window.Window.prototype, 'fetch')
+              : undefined;
+          var targetDesc = own || proto;
+          if (targetDesc && typeof targetDesc.get === 'function' && !targetDesc.set) {
+            if (!own || own.configurable) {
+              var origGet = targetDesc.get;
+              var hasOverride = false;
+              var overrideVal;
+              Object.defineProperty(window, 'fetch', {
+                configurable: true,
+                enumerable: targetDesc.enumerable !== false,
+                get: function () {
+                  return hasOverride ? overrideVal : origGet.call(this);
+                },
+                set: function (val) {
+                  if (typeof val === 'function') {
+                    overrideVal = val;
+                    hasOverride = true;
+                  }
+                },
+              });
+            }
+          }
+        } catch (_) {}
+
+        window.addEventListener(
+          'error',
+          function (ev) {
+            var file = ev && typeof ev.filename === 'string' ? ev.filename : '';
+            if (
+              file.indexOf('chrome-extension://') === 0 ||
+              file.indexOf('moz-extension://') === 0 ||
+              file.indexOf('safari-extension://') === 0 ||
+              file.indexOf('safari-web-extension://') === 0
+            ) {
+              ev.preventDefault();
+              if (typeof ev.stopImmediatePropagation === 'function') {
+                ev.stopImmediatePropagation();
+              }
+            }
+          },
+          true
+        );
+      })();
+    </script>
+    <!-- SEO_META_START -->
+    <title>CollabEXTRA – PBB EXTRA VODs &amp; Live Streams</title>
+    <meta
+      name="description"
+      content="Watch PBB EXTRA full episode VOD replays and live streams in one place on CollabEXTRA, with fast playback and instant sharing."
+    />
+    <link rel="canonical" href="https://collabextra.dpdns.org/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="CollabEXTRA" />
+    <meta property="og:title" content="CollabEXTRA – PBB EXTRA VODs &amp; Live Streams" />
+    <meta
+      property="og:description"
+      content="Watch PBB EXTRA full episode VOD replays and live streams in one place on CollabEXTRA, with fast playback and instant sharing."
+    />
+    <meta property="og:url" content="https://collabextra.dpdns.org/" />
+    <meta
+      property="og:image"
+      content="https://collabextra.dpdns.org/og/collabextra-default.png"
+    />
+    <meta
+      property="og:image:secure_url"
+      content="https://collabextra.dpdns.org/og/collabextra-default.png"
+    />
+    <meta property="og:image:alt" content="CollabEXTRA" />
+    <meta property="og:image:type" content="image/png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="CollabEXTRA – PBB EXTRA VODs &amp; Live Streams" />
+    <meta
+      name="twitter:description"
+      content="Watch PBB EXTRA full episode VOD replays and live streams in one place on CollabEXTRA, with fast playback and instant sharing."
+    />
+    <meta
+      name="twitter:image"
+      content="https://collabextra.dpdns.org/og/collabextra-default.png"
+    />
+    <meta name="twitter:image:alt" content="CollabEXTRA" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication", 
+        "name": "CollabEXTRA",
+        "applicationCategory": "EntertainmentApplication",
+        "operatingSystem": "All",
+        "description": "Watch PBB EXTRA full episode VOD replays and live streams in one place on CollabEXTRA, with fast playback and instant sharing."
+      }
+    </script>
+    <!-- SEO_META_END -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&family=Outfit:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script src="/assets/aistudio/playerjs_898f977b.js"></script>
+  </head>
+  <body class="bg-[#F7F7F5] dark:bg-[#111110] text-[#161614] dark:text-[#F3F3EF] antialiased selection:bg-[#1D4ED8]/15 selection:text-[#1D4ED8]">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

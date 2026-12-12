@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "include": [
+    "/api/*"
+  ],
+  "exclude": [
+    "/assets/*",
+    "/og/*",
+    "/icon.svg",
+    "/edge-bridge.html",
+    "/src/assets/*"
+  ]
+}
